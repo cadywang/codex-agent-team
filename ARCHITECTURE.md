@@ -84,11 +84,62 @@
 ## Run context
 - workdir: <目标仓库绝对路径>
 - run: <run id>
-- previous stages: <角色: 结论 列表>
+- baseline commit: <本次 run 开始时的 HEAD，或 not a git tree>
+- previous stages: <角色=状态 列表>
+- sandbox: <模式> (writes allowed: <是/否>)
 
-## Gate requirements
-<该角色的闸门要求，例如「只审不改；最后一条消息必须是 verdict JSON」>
+## Handoff from previous stages
+### research (pass)
+goal: <一句话目标>
+paths: <相关文件>
+1. <动作>（<理由>）
+...
+risks: ...
+verification: <验证命令>
+
+### <下一个阶段> (<状态>)
+<该阶段产物的正文>
+
+## Workspace diff            # 仅闸门角色（review / test）
+Tracked changes (`git diff --stat <baseline>`): ...
+
+## Gate
+<闸门要求，例如「只审不改；最后一条消息必须是 verdict JSON」>
+
+## Previous failure          # 仅 debug 且由失败闸门触发
+<失败阶段的结论与 findings>
 ```
+
+每个阶段结束后，最后一条消息同时落成三份文件：
+
+| 文件 | 内容 | 用途 |
+| --- | --- | --- |
+| `last-message.md` | 模型最后一条消息原文 | 证据，永不改写 |
+| `artifact.json` | 能解析出 JSON 时，解析后的对象 | 机器消费 |
+| `artifact.md` | 解析不出 JSON 时（散文） | 人读 |
+
+**交接的是产物正文，不是状态字符串。** 早期版本只写 `previous stages: research=pass`，
+下游只能重新猜一遍计划——声明有交接、实际没交接。规则集中在 `harness/agentteam/handoff.py`：
+
+- `research` 的 plan 渲染成 `goal` / `paths` / 编号步骤 / `risks` / `verification`，而非原始 JSON；
+- `review` / `test` 的结论渲染成 `verdict` + 按严重级排序的 findings + `checks`；
+- 其余阶段原样引用散文，保留模型自己的措辞；
+- plan 永远排在最前：后面的产物是它的修订，不是替代。
+
+预算（字符数，不是 token）：单个 plan 9000、其他产物各 6000、总计 18000。
+超预算按行截断并标注 `... (truncated by the harness)`；放不下的阶段显式写
+`handoff budget is exhausted`，不静默丢弃。`debug` 的失败说明算在预算里，
+避免「全是历史、没有指令」的 prompt。
+
+闸门 prompt 额外带 `## Workspace diff`，由编排器计算，不由模型决定看什么：
+
+```text
+git diff --stat <baseline>                    # baseline = 运行开始时的 HEAD
+git status --porcelain --untracked-files=all  # 取其 ?? 行作为未跟踪文件
+```
+
+所以「这次 run 改了什么」只有一个答案，与模型选择检查什么无关。
+`baseline.json` 把 `workdir` / `head` / 起始 `status` 一起落盘，事后可复核。
 
 结论读取顺序：
 
@@ -133,11 +184,13 @@ stdout/stderr 原样落盘为 `events.jsonl` / `stderr.log`；超时可配置，
 ```text
 runs/<UTC 时间戳>-<任务 slug>/
 ├── task.md                 # 任务原文
+├── baseline.json           # run 开始时的 HEAD 与工作区状态
 ├── manifest.json           # 阶段列表、结论、退出码、耗时、最终状态
 ├── 01-research/
 │   ├── prompt.md
 │   ├── command.txt         # 实际执行的 argv（dry-run 时只有这个）
 │   ├── last-message.md
+│   ├── artifact.json       # 能解析出 JSON 时（否则是 artifact.md）
 │   ├── events.jsonl
 │   └── stderr.log
 ├── 02-coding/
@@ -151,6 +204,7 @@ runs/<UTC 时间戳>-<任务 slug>/
 | 风险 | 处理 |
 | --- | --- |
 | 模型误删文件 | 只有 `workspace-write` 角色能写，且写入范围是目标仓库；审查者只读 |
+| 只读角色偷偷 commit | 每个只读阶段前后比 `gitinfo.snapshot()`（HEAD + 相对 baseline 的 diff 摘要 + 未跟踪文件），不只看 `git status` |
 | 烧录把设备写坏 | `flash` 只出计划与命令，编排器**不执行**；需要人自己确认后运行 |
 | 凭据泄漏到 prompt | 编排器只读取任务文件与角色 prompt，不读取 `.env`、token 文件 |
 | 自动提交/推送 | 编排器从不执行 `git commit`、`git push`、`gh` 等有副作用的命令 |
