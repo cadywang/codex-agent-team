@@ -10,6 +10,8 @@ can exercise a failing gate without a model and without a network:
     FAKE_CODEX_FAIL_ROLES=review,test always fail these roles
     FAKE_CODEX_FAIL_ONCE=review       fail only the first attempt of these roles
     FAKE_CODEX_WRITE_ROLE=review      write a file as that role (read-only violation)
+    FAKE_CODEX_EDIT_ROLE=coding       append a line to sample.py as that role
+    FAKE_CODEX_COMMIT_ROLE=review     commit the workspace as that role
 
 The attempt counter is a file next to the last message, so every stage
 directory counts on its own.
@@ -21,6 +23,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 
 ROLE_RE = re.compile(r"^## Agent role\s*\n+\s*(\S+)\s*$", re.MULTILINE)
@@ -58,6 +61,26 @@ def main(argv):
         # and after the stage, so re-touching the same file would look clean.
         junk = "fake-junk-%s-%d.txt" % (role, attempts)
         (workdir / junk).write_text("written by a read-only role\n", encoding="utf-8")
+
+    edit_role = os.environ.get("FAKE_CODEX_EDIT_ROLE", "")
+    if edit_role and role == edit_role:
+        target = workdir / "sample.py"
+        with target.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write("# touched by %s\n" % role)
+
+    commit_role = os.environ.get("FAKE_CODEX_COMMIT_ROLE", "")
+    if commit_role and role == commit_role:
+        # A read-only role that commits looks clean to `git status`; only a
+        # diff against the run's baseline still shows the change. Commit a real
+        # edit, otherwise there is nothing to commit and nothing to notice.
+        target = workdir / "sample.py"
+        with target.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write("# committed by %s\n" % role)
+        git = ["git", "-c", "user.name=fake", "-c", "user.email=fake@example.com"]
+        subprocess.run(["git", "add", "-A"], cwd=str(workdir), check=False,
+                       capture_output=True)
+        subprocess.run(git + ["commit", "-q", "-m", "fake commit by " + role],
+                       cwd=str(workdir), check=False, capture_output=True)
 
     last_message.parent.mkdir(parents=True, exist_ok=True)
     last_message.write_text(_message(role, failing), encoding="utf-8")

@@ -31,6 +31,8 @@ CLEAN = {
     "FAKE_CODEX_FAIL_ROLES": "",
     "FAKE_CODEX_FAIL_ONCE": "",
     "FAKE_CODEX_WRITE_ROLE": "",
+    "FAKE_CODEX_EDIT_ROLE": "",
+    "FAKE_CODEX_COMMIT_ROLE": "",
 }
 
 
@@ -165,10 +167,56 @@ class PipelineTests(unittest.TestCase):
         code, _ = self.run_pipeline(max_debug_rounds=0)
         self.assertEqual(code, EXIT_OK)
 
+    # -------------------------------------------------------------- handoff
+
+    def test_coding_prompt_carries_the_research_plan(self):
+        self.run_pipeline()
+        _, run = self.manifest()
+        prompt = (run / "02-coding" / "prompt.md").read_text(encoding="utf-8")
+        self.assertIn("## Handoff from previous stages", prompt)
+        # The plan's own words, not a note that a plan exists.
+        self.assertIn("goal: do the fake task", prompt)
+        self.assertIn("1. change sample.py", prompt)
+        self.assertIn("python -c 'print(1)'", prompt)
+
+    def test_review_prompt_carries_the_diff_the_harness_captured(self):
+        self.run_pipeline({"FAKE_CODEX_EDIT_ROLE": "coding"})
+        _, run = self.manifest()
+        prompt = (run / "03-review" / "prompt.md").read_text(encoding="utf-8")
+        self.assertIn("## Workspace diff", prompt)
+        self.assertIn("sample.py", prompt)
+        self.assertIn("git diff --stat", prompt)
+
+    def test_review_prompt_lists_untracked_files(self):
+        self.run_pipeline({"FAKE_CODEX_WRITE_ROLE": "coding"})
+        _, run = self.manifest()
+        prompt = (run / "03-review" / "prompt.md").read_text(encoding="utf-8")
+        self.assertIn("Untracked files", prompt)
+        self.assertIn("fake-junk-coding-1.txt", prompt)
+
+    def test_the_manifest_keeps_the_artifact_and_the_baseline(self):
+        self.run_pipeline()
+        manifest, run = self.manifest()
+        self.assertTrue((run / "baseline.json").is_file())
+        research = manifest["stages"][0]
+        self.assertEqual(research["artifact"], "artifact.json")
+        saved = json.loads(
+            (run / "01-research" / "artifact.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["goal"], "do the fake task")
+
     # --------------------------------------------------------------- safety
 
     def test_read_only_role_editing_the_workspace_is_a_violation(self):
         code, _ = self.run_pipeline({"FAKE_CODEX_WRITE_ROLE": "review"})
+        self.assertEqual(code, EXIT_GATE_FAILED)
+        manifest, _ = self.manifest()
+        statuses = [s["status"] for s in manifest["stages"] if s["role"] == "review"]
+        self.assertIn("violation", statuses)
+
+    def test_read_only_role_that_commits_is_a_violation(self):
+        # `git status` looks clean after a commit; only the diff against the
+        # run's baseline still shows that anything happened.
+        code, _ = self.run_pipeline({"FAKE_CODEX_COMMIT_ROLE": "review"})
         self.assertEqual(code, EXIT_GATE_FAILED)
         manifest, _ = self.manifest()
         statuses = [s["status"] for s in manifest["stages"] if s["role"] == "review"]
